@@ -1,6 +1,6 @@
 /* Native anti-tamper + folder checks at start-up. All refuse-to-start,
- * nothing destructive. The expected signing-certificate hash lives here
- * (lightly obfuscated), and the APK's own signature is fetched natively
+ * nothing destructive. The expected signing certificate is the one the build was
+ * signed with (sign_key.h), and the APK's own signature is fetched natively
  * (device.c) so there is no Java gate to patch out. */
 #ifndef LC_GUARD_H
 #define LC_GUARD_H
@@ -8,7 +8,7 @@
 /* 1 if the folder is a known piracy-repack path (refuse). */
 int guard_folder_blocked(const char *folder);
 
-/* APK signature: 1 = signed by the author's key (verified), 0 = a certificate
+/* APK signature: 1 = signed by the key it was built with (verified), 0 = a certificate
  * was read but does not match (tampered / re-signed), -1 = could not read one. */
 int guard_sig_state(void);
 

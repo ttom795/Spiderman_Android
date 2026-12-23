@@ -1,5 +1,47 @@
 apply plugin: 'com.android.application'
 
+import java.security.KeyStore
+import java.security.MessageDigest
+
+// The key the APK is signed with: yours. android/keystore.properties names it (storeFile, storePassword, keyAlias,
+// keyPassword; storeFile is relative to android/). Without that file it is the debug key of this computer,
+// ~/.android/debug.keystore, which is made here if there is none yet.
+//
+// The key's certificate hash goes into runtime/startup/sign_key.h, for the app's signature check (guard.c, jni64.c):
+// the app runs only while it is signed by the key it was built with, so an APK that someone else changed and
+// re-signed does not start. Building with another key needs nothing but that key.
+def loadSignKey = {
+    def props = new Properties(), conf = rootProject.file('keystore.properties'), key
+    if (conf.exists()) {
+        conf.withInputStream { props.load(it) }
+        ['storeFile', 'storePassword', 'keyAlias'].each {
+            if (!props[it]) throw new GradleException("android/keystore.properties has no $it")
+        }
+        key = [file: rootProject.file(props.storeFile), storePassword: props.storePassword, alias: props.keyAlias,
+               keyPassword: props.keyPassword ?: props.storePassword]
+        if (!key.file.exists()) throw new GradleException("android/keystore.properties: there is no file $key.file")
+    } else {
+        key = [file: new File(System.getProperty('user.home'), '.android/debug.keystore'), storePassword: 'android',
+               alias: 'androiddebugkey', keyPassword: 'android']
+        if (!key.file.exists()) {
+            key.file.parentFile.mkdirs()
+            exec {
+                commandLine new File(System.getProperty('java.home'), 'bin/keytool').path, '-genkeypair', '-keystore', key.file.path,
+                        '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA',
+                        '-keysize', '2048', '-validity', '10950', '-dname', 'CN=Android Debug,O=Android,C=US'
+            }
+        }
+    }
+    def cert = KeyStore.getInstance(key.file, key.storePassword.toCharArray()).getCertificate(key.alias)
+    if (cert == null) throw new GradleException("$key.file has no key named '$key.alias'")
+    def hash = MessageDigest.getInstance('SHA-256').digest(cert.encoded).collect { String.format('0x%02x', it & 0xff) }.join(',')
+    def header = file('../../runtime/startup/sign_key.h')
+    def text = "/* Written by android/app/build.gradle: SHA-256 of the signing certificate. Do not commit. */\n#define SIGN_KEY_SHA256 $hash\n"
+    if (!header.exists() || header.text != text) header.text = text
+    return key
+}
+def signKey = loadSignKey()
+
 android {
     namespace "com.tj.spidermandroid"
     compileSdkVersion 34
@@ -20,18 +62,12 @@ android {
             }
         }
     }
-    // Pinned signing key so every build (debug or release, this machine or a
-    // fresh cloud container) is signed by the same certificate. The integrity
-    // check (runtime/startup/guard.c, runtime/win64/jni64.c) bakes in this
-    // key's SHA-256; a modified, re-signed APK no longer matches it. The key
-    // and its password are not a secret from us: their only job is that someone
-    // who has the compiled APK but not this source tree cannot re-sign as us.
     signingConfigs {
-        debug {
-            storeFile file('skyrim.keystore')
-            storePassword 'android'
-            keyAlias 'androiddebugkey'
-            keyPassword 'android'
+        own {
+            storeFile signKey.file
+            storePassword signKey.storePassword
+            keyAlias signKey.alias
+            keyPassword signKey.keyPassword
         }
     }
     buildTypes {
@@ -45,7 +81,7 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.own
         }
     }
     externalNativeBuild {

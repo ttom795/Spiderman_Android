@@ -11,7 +11,7 @@ CachedShaders/
 save/
 # Your own exe and DLLs, if kept next to the repo
 GAME/
-# Build outputs (APKs go on GitHub Releases as assets, not in git)
+# Build outputs: never commit or share, the APK contains code made from the game
 *.apk
 /build/
 android/.gradle/
@@ -23,4 +23,8 @@ android/local.properties
 # Generated from the game files (shader blobs, lifted code): never commit
 /gen64/
 /android/app/vkd3d-libs/
-android/app/skyrim.keystore
+# Your signing key, and the header made from it
+*.keystore
+*.jks
+android/keystore.properties
+runtime/startup/sign_key.h

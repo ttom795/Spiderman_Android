@@ -48,7 +48,7 @@ static int folder_writable(const char *folder, int *err) {
     return ok;
 }
 
-/* Returns guard_sig_state(): 0 = this APK is not signed by its author (nothing else may run). */
+/* Returns guard_sig_state(): 0 = this APK is not signed by the key it was built with (nothing else may run). */
 NATIVE(jint, nBegin)(JNIEnv *e, jclass cls, jobject context) {
     (void)cls;
     char files[1024], ext[1024];
@@ -58,7 +58,7 @@ NATIVE(jint, nBegin)(JNIEnv *e, jclass cls, jobject context) {
     ll_attach(files, ext);
     port_settings_apply();            /* before the first Vulkan driver load: Turnip reads TU_DEBUG then */
     int sig = guard_sig_state();
-    ll_line("APK signing certificate: %s", sig == 1 ? "author's key" : sig == 0 ? "NOT the author's key: nothing is started"
+    ll_line("APK signing certificate: %s", sig == 1 ? "the key it was built with" : sig == 0 ? "NOT the key it was built with: nothing is started"
                                                                                : "could not be read (allowed)");
     return sig;
 }

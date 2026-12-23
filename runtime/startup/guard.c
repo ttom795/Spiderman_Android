@@ -1,8 +1,9 @@
 /* See guard.h. Self-contained SHA-1 + SHA-256 (compact, public domain), a
  * case-insensitive file finder over real paths (all-files access is granted),
- * and the checks. The expected certificate hash is stored XOR-obfuscated so it
- * is not a plain string in the .so. */
+ * and the checks. The expected certificate hash comes from the key this build is
+ * signed with (sign_key.h, written by android/app/build.gradle). */
 #include "guard.h"
+#include "sign_key.h"
 #include <unistd.h>
 #include "device.h"
 #include <stdio.h>
@@ -106,13 +107,8 @@ static const unsigned char SM_SHA1[1][20] = {
     { 0xce,0x47,0x68,0x1b,0x0f,0xe8,0xfb,0xe1,0xe1,0x01,
       0x47,0xc5,0xe3,0x7d,0xe2,0x24,0x8b,0x34,0x1a,0x22 } };
 
-/* Expected SHA-256 of the author's signing certificate, XOR-obfuscated with a
- * rolling key so it is not a plain constant in the binary. */
-#define GKEY 0x5a
-static const unsigned char SIG_X[32] = {
- 0x5a,0x4c,0x61,0xfe,0xf9,0xb8,0x21,0xc6, 0x7c,0x1b,0x86,0x30,0x39,0x1c,0xd1,0x75,
- 0x40,0x05,0x73,0xae,0xcb,0x6b,0xd1,0x46, 0xbd,0x4a,0xfd,0xcd,0x82,0xb9,0x08,0x72 };
-static void expected_sig(unsigned char out[32]) { for (int i=0;i<32;i++) out[i]=SIG_X[i]^GKEY; }
+/* SHA-256 of the certificate this build is signed with. */
+static const unsigned char SIGN_KEY[32] = { SIGN_KEY_SHA256 };
 
 /* XOR-deobfuscate (rolling key) so protected strings are not plain text in the
  * .so. Also used for the author-credit string (startup.c). noinline + a
@@ -137,10 +133,9 @@ int guard_sig_state(void) {
     unsigned char der[4096];
     int len = jb_signing_cert(der, sizeof der);
     if (len <= 0) return -1;                 /* could not read -> caller decides */
-    s256 c; unsigned char got[32], want[32];
+    s256 c; unsigned char got[32];
     s256_init(&c); s256_up(&c, der, (size_t)len); s256_fin(&c, got);
-    expected_sig(want);
-    return memcmp(got, want, 32) == 0 ? 1 : 0;
+    return memcmp(got, SIGN_KEY, 32) == 0 ? 1 : 0;
 }
 
 int guard_folder_ready(const char *folder, char *out, int n) {

@@ -78,7 +78,7 @@ public class StartActivity extends Activity {
         ((TextView) findViewById(android.R.id.summary)).setText(nCredit());
         if (sig == 0) {
             blocked = true;
-            show("This copy has been modified\n\nThis APK was changed or re-signed by someone other than the author.\n"
+            show("This copy has been modified\n\nThis APK was changed or re-signed after it was built.\n"
                     + "Your saves and game files are not touched.", null, null, null, null);
             return;
         }

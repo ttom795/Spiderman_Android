@@ -7,7 +7,7 @@ final class Native {
 
     private Native() { }
 
-    /** Call once the libraries are loaded. Refuses (ends the process) when the APK's signature is not the author's. */
+    /** Call once the libraries are loaded. Refuses (ends the process) when the APK is not signed by the key it was built with. */
     static synchronized void init() {
         if (loaded) return;
         try {

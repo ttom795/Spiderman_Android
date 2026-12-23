@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Holding the app icon: choose another game folder (StartActivity). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="folder" android:enabled="true" android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/change_folder">
+        <intent android:action="com.tj.spidermandroid.CHOOSE_FOLDER"
+            android:targetPackage="com.tj.spidermandroid" android:targetClass="com.tj.spidermandroid.StartActivity" />
+    </shortcut>
+</shortcuts>

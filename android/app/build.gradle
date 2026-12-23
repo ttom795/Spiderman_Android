@@ -1,0 +1,68 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace "com.tj.spidermandroid"
+    compileSdkVersion 34
+    ndkVersion project.hasProperty("ndkVersion") ? project.property("ndkVersion") : "26.3.11579264"
+    defaultConfig {
+        applicationId "com.tj.spidermandroid"
+        resValue "string", "app_name", "Spider-Man"
+        minSdkVersion 28
+        targetSdkVersion 29  // legacy storage: plain file access with the normal storage prompt
+        versionCode 1
+        versionName "0.1.140"
+        externalNativeBuild {
+            cmake {
+                // CMAKE_BUILD_TYPE used to be set only under buildTypes.debug;
+                // it applies to every AGP build type we use (0.27.7: release only).
+                arguments "-DANDROID_STL=c++_shared", "-DLB_GEN_JOBS=" + (project.hasProperty("genJobs") ? project.property("genJobs") : "2"), "-DANDROID_PLATFORM=android-28", "-DCMAKE_BUILD_TYPE=Release"
+                abiFilters 'arm64-v8a'
+            }
+        }
+    }
+    // Pinned signing key so every build (debug or release, this machine or a
+    // fresh cloud container) is signed by the same certificate. The integrity
+    // check (runtime/startup/guard.c, runtime/win64/jni64.c) bakes in this
+    // key's SHA-256; a modified, re-signed APK no longer matches it. The key
+    // and its password are not a secret from us: their only job is that someone
+    // who has the compiled APK but not this source tree cannot re-sign as us.
+    signingConfigs {
+        debug {
+            storeFile file('skyrim.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+    buildTypes {
+        // 0.27.7: release only (debug was never actually a debug build - the
+        // recompiled game would be unusably slow without -O2/-DCMAKE_BUILD_TYPE=Release,
+        // so both AGP types always built the same optimised native code; debug
+        // just hadn't had R8 turned on). Build with :app:assembleRelease now.
+        release {
+            debuggable false
+            jniDebuggable false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path 'jni/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+    packagingOptions {
+        jniLibs { useLegacyPackaging true }
+    }
+    // vkd3d-proton (D3D12 on Vulkan), built by tools/vkd3d/build.sh
+    sourceSets { main { jniLibs.srcDirs += ['vkd3d-libs'] } }
+    lint { abortOnError false }
+    buildFeatures { buildConfig true }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+}

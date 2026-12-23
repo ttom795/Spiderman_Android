@@ -1,0 +1,655 @@
+diff --git a/include/private/vkd3d_memory.h b/include/private/vkd3d_memory.h
+index f802078..d0e7ec5 100644
+--- a/include/private/vkd3d_memory.h
++++ b/include/private/vkd3d_memory.h
+@@ -58,6 +58,21 @@ static inline void vkd3d_free(void *ptr)
+ bool vkd3d_array_reserve(void **elements, size_t *capacity,
+         size_t element_count, size_t element_size);
+ 
++#if defined(VKD3D_PORT) && !defined(_WIN32)
++/* Spider-Man Recompiled: shader-visible descriptor heaps ask for alignments as large as the heap
++ * (32 MiB for 1M descriptors). Android's allocator caps alignment at 16 MiB and returns NULL, so
++ * large alignments are served by mmap (vkd3d-common/memory.c). */
++void *vkd3d_port_malloc_aligned(size_t size, size_t alignment);
++void vkd3d_port_free_aligned(void *ptr);
++static inline void *vkd3d_malloc_aligned(size_t size, size_t alignment)
++{
++    return vkd3d_port_malloc_aligned(size, alignment);
++}
++static inline void vkd3d_free_aligned(void *ptr)
++{
++    vkd3d_port_free_aligned(ptr);
++}
++#else
+ static inline void *vkd3d_malloc_aligned(size_t size, size_t alignment)
+ {
+ #ifdef _WIN32
+@@ -75,5 +90,6 @@ static inline void vkd3d_free_aligned(void *ptr)
+     free(ptr);
+ #endif
+ }
++#endif
+ 
+ #endif  /* __VKD3D_MEMORY_H */
+diff --git a/include/private/vkd3d_native_sync_handle.h b/include/private/vkd3d_native_sync_handle.h
+index 1e5eb62..b203dd9 100644
+--- a/include/private/vkd3d_native_sync_handle.h
++++ b/include/private/vkd3d_native_sync_handle.h
+@@ -26,6 +26,98 @@ enum vkd3d_native_sync_handle_type
+     VKD3D_NATIVE_SYNC_HANDLE_TYPE_SEMAPHORE = 2,
+ };
+ 
++#if !defined(_WIN32) && defined(VKD3D_PORT)
++/* Spider-Man Recompiled: the game passes its own Win32 event handles (from the port's kernel32)
++ * to SetEventOnCompletion and waits on the swapchain's latency handle, so on Android the handles
++ * are the port's kernel32 objects, used through these functions (vkd3d_port_set_sync_ops). */
++#include <stdint.h>
++struct vkd3d_port_sync_ops
++{
++    HANDLE (*create_event)(void);                               /* auto-reset, unsignalled */
++    HANDLE (*create_semaphore)(UINT initial, UINT maximum);
++    int (*set_event)(HANDLE h);                                 /* nonzero on success */
++    int (*release_semaphore)(HANDLE h, UINT count, int32_t *prev);
++    uint32_t (*wait)(HANDLE h, uint32_t ms);                    /* 0: signalled */
++    int (*close)(HANDLE h);
++    HANDLE (*duplicate)(HANDLE h);                              /* a second handle to the same object */
++};
++extern const struct vkd3d_port_sync_ops *vkd3d_port_sync;
++
++typedef struct { HANDLE handle; enum vkd3d_native_sync_handle_type type; } vkd3d_native_sync_handle;
++
++static inline bool vkd3d_native_sync_handle_eq(vkd3d_native_sync_handle a, vkd3d_native_sync_handle b)
++{
++    return a.handle == b.handle;
++}
++
++static inline vkd3d_native_sync_handle vkd3d_native_sync_handle_wrap(HANDLE os_handle,
++        enum vkd3d_native_sync_handle_type type)
++{
++    vkd3d_native_sync_handle handle;
++    handle.handle = os_handle;
++    handle.type = os_handle ? type : VKD3D_NATIVE_SYNC_HANDLE_TYPE_NONE;
++    return handle;
++}
++
++static inline int vkd3d_native_sync_handle_release(vkd3d_native_sync_handle handle, UINT count)
++{
++    if (!vkd3d_port_sync)
++        return -1;
++    if (handle.type == VKD3D_NATIVE_SYNC_HANDLE_TYPE_SEMAPHORE)
++    {
++        int32_t prev = 0;
++        if (!vkd3d_port_sync->release_semaphore(handle.handle, count, &prev))
++            prev = -1;
++        return prev;
++    }
++    else if (handle.type == VKD3D_NATIVE_SYNC_HANDLE_TYPE_EVENT)
++        return vkd3d_port_sync->set_event(handle.handle) ? 0 : -1;
++    return -1;
++}
++
++static inline HRESULT vkd3d_native_sync_handle_signal(vkd3d_native_sync_handle handle)
++{
++    return vkd3d_native_sync_handle_release(handle, 1) >= 0 ? S_OK : E_FAIL;
++}
++
++static inline bool vkd3d_native_sync_handle_acquire(vkd3d_native_sync_handle handle)
++{
++    return handle.type != VKD3D_NATIVE_SYNC_HANDLE_TYPE_NONE && vkd3d_port_sync &&
++            vkd3d_port_sync->wait(handle.handle, 0xffffffffu) == 0;
++}
++
++static inline bool vkd3d_native_sync_handle_acquire_timeout(vkd3d_native_sync_handle handle,
++        unsigned int mills)
++{
++    return handle.type != VKD3D_NATIVE_SYNC_HANDLE_TYPE_NONE && vkd3d_port_sync &&
++            vkd3d_port_sync->wait(handle.handle, mills) == 0;
++}
++
++static inline bool vkd3d_native_sync_handle_is_valid(vkd3d_native_sync_handle handle)
++{
++    return handle.type != VKD3D_NATIVE_SYNC_HANDLE_TYPE_NONE;
++}
++
++static inline HRESULT vkd3d_native_sync_handle_create(UINT initial,
++        enum vkd3d_native_sync_handle_type type,
++        vkd3d_native_sync_handle *handle)
++{
++    handle->handle = NULL;
++    if (vkd3d_port_sync)
++        handle->handle = type == VKD3D_NATIVE_SYNC_HANDLE_TYPE_SEMAPHORE
++                ? vkd3d_port_sync->create_semaphore(initial, 16 /* DXGI_MAX_SWAP_CHAIN_BUFFERS */)
++                : vkd3d_port_sync->create_event();
++    handle->type = handle->handle ? type : VKD3D_NATIVE_SYNC_HANDLE_TYPE_NONE;
++    return handle->handle ? S_OK : E_OUTOFMEMORY;
++}
++
++static inline void vkd3d_native_sync_handle_destroy(vkd3d_native_sync_handle handle)
++{
++    if (handle.type != VKD3D_NATIVE_SYNC_HANDLE_TYPE_NONE && vkd3d_port_sync)
++        vkd3d_port_sync->close(handle.handle);
++}
++
++#else /* not the Android port */
+ #ifdef _WIN32
+ typedef struct { HANDLE handle; enum vkd3d_native_sync_handle_type type; } vkd3d_native_sync_handle;
+ #else
+@@ -197,4 +289,6 @@ static inline void vkd3d_native_sync_handle_destroy(vkd3d_native_sync_handle han
+     }
+ }
+ 
++#endif /* not the Android port */
++
+ #endif
+diff --git a/libs/d3d12core/main.c b/libs/d3d12core/main.c
+index fa299e3..6d20688 100644
+--- a/libs/d3d12core/main.c
++++ b/libs/d3d12core/main.c
+@@ -34,6 +34,7 @@
+ #include "vkd3d_threads.h"
+ #include "vkd3d_core_interface.h"
+ #include "vkd3d_platform.h"
++#include "vkd3d_native_sync_handle.h"
+ 
+ #include "debug.h"
+ 
+@@ -61,6 +62,9 @@ PFN___wineopenxr_GetVulkanExtensions p___wineopenxr_GetVulkanDeviceExtensions =
+ static void *vulkan_module = NULL;
+ #endif
+ static PFN_vkGetInstanceProcAddr vulkan_vkGetInstanceProcAddr = NULL;
++#ifdef VKD3D_PORT
++static PFN_vkGetInstanceProcAddr port_vk_get_instance_proc_addr;
++#endif
+ 
+ #ifdef _WIN32
+ static BOOL wait_vr_key(HKEY vr_key)
+@@ -358,12 +362,32 @@ static void load_modules_once(void)
+             }
+         }
+ #else
++#ifdef VKD3D_PORT
++        /* Spider-Man Recompiled: the port's Vulkan loader (stock or custom driver), shared with DXGI */
++        if (port_vk_get_instance_proc_addr)
++        {
++            vulkan_vkGetInstanceProcAddr = port_vk_get_instance_proc_addr;
++            return;
++        }
++#endif
+         vulkan_module = dlopen(SONAME_LIBVULKAN, RTLD_LAZY);
+         vulkan_vkGetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)dlsym(vulkan_module, "vkGetInstanceProcAddr");
+ #endif
+     }
+ }
+ 
++#ifdef VKD3D_PORT
++const struct vkd3d_port_sync_ops *vkd3d_port_sync;
++
++/* Spider-Man Recompiled: called by the port before the first D3D12 call. */
++__attribute__((visibility("default"))) void vkd3d_port_setup(PFN_vkGetInstanceProcAddr gipa,
++        const struct vkd3d_port_sync_ops *sync)
++{
++    port_vk_get_instance_proc_addr = gipa;
++    vkd3d_port_sync = sync;
++}
++#endif
++
+ static bool load_modules(void)
+ {
+     pthread_once(&library_once, load_modules_once);
+@@ -589,6 +613,7 @@ static HRESULT vkd3d_create_instance_global(struct vkd3d_instance **out_instance
+         "VK_KHR_xcb_surface",
+         "VK_KHR_xlib_surface",
+         "VK_KHR_wayland_surface",
++        "VK_KHR_android_surface",
+ #endif
+     };
+ 
+diff --git a/libs/vkd3d-common/debug.c b/libs/vkd3d-common/debug.c
+index 32503a8..fa675a4 100644
+--- a/libs/vkd3d-common/debug.c
++++ b/libs/vkd3d-common/debug.c
+@@ -110,7 +110,12 @@ static void vkd3d_dbg_init_once(void)
+     if (!vkd3d_disable_file && vkd3d_get_env_var("VKD3D_LOG_FILE", vkd3d_debug, sizeof(vkd3d_debug)))
+     {
+         /* Avoid extra formatting overhead when using buffered. */
++#ifdef VKD3D_PORT
++        /* Spider-Man Recompiled: appended to the port's log.txt */
++        vkd3d_log_file = fopen(vkd3d_debug, "a");
++#else
+         vkd3d_log_file = fopen(vkd3d_debug, vkd3d_dbg_buffer.buffer ? "wb" : "w");
++#endif
+         if (!vkd3d_log_file)
+         {
+             fprintf(stderr, "Failed to open log file: %s!\n", vkd3d_debug);
+diff --git a/libs/vkd3d-common/file_utils.c b/libs/vkd3d-common/file_utils.c
+index 2eb31fd..b079c0d 100644
+--- a/libs/vkd3d-common/file_utils.c
++++ b/libs/vkd3d-common/file_utils.c
+@@ -18,6 +18,10 @@
+ 
+ #define VKD3D_DBG_CHANNEL VKD3D_DBG_CHANNEL_API
+ 
++#if defined(__ANDROID__)
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ #include "vkd3d_file_utils.h"
+ #include "vkd3d_debug.h"
+ 
+@@ -64,9 +68,14 @@ bool vkd3d_file_rename_no_replace(const char *from_path, const char *to_path)
+     if (!MoveFileA(from_path, to_path))
+         code = GetLastError();
+     return code == ERROR_SUCCESS;
++#else
++#if defined(__ANDROID__) && __ANDROID_API__ < 30
++    /* bionic declares renameat2 from API 30; the system call is older */
++    return syscall(SYS_renameat2, AT_FDCWD, from_path, AT_FDCWD, to_path, 1 /* RENAME_NOREPLACE */) == 0;
+ #else
+     return renameat2(AT_FDCWD, from_path, AT_FDCWD, to_path, RENAME_NOREPLACE) == 0;
+ #endif
++#endif
+ }
+ 
+ bool vkd3d_file_delete(const char *path)
+diff --git a/libs/vkd3d-common/memory.c b/libs/vkd3d-common/memory.c
+index 47b16b8..84a4359 100644
+--- a/libs/vkd3d-common/memory.c
++++ b/libs/vkd3d-common/memory.c
+@@ -48,3 +48,66 @@ bool vkd3d_array_reserve(void **elements, size_t *capacity, size_t element_count
+ 
+     return true;
+ }
++
++#if defined(VKD3D_PORT) && !defined(_WIN32)
++#include <sys/mman.h>
++#include <pthread.h>
++
++/* Large-alignment blocks come from mmap and are remembered here (only a handful exist: descriptor
++ * heaps); everything else uses aligned_alloc. */
++struct port_big_block { void *ptr, *base; size_t len; struct port_big_block *next; };
++static struct port_big_block *port_big_blocks;
++static pthread_mutex_t port_big_lock = PTHREAD_MUTEX_INITIALIZER;
++
++void *vkd3d_port_malloc_aligned(size_t size, size_t alignment)
++{
++    struct port_big_block *b;
++    uintptr_t base, p;
++    size_t len;
++    void *m;
++
++    if (alignment <= (1u << 20))
++        return aligned_alloc(alignment, align(size, alignment));
++
++    len = align(size, 4096) + alignment;
++    if ((m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED)
++        return NULL;
++    base = (uintptr_t)m;
++    p = (base + alignment - 1) & ~(uintptr_t)(alignment - 1);
++    if (!(b = malloc(sizeof(*b))))
++    {
++        munmap(m, len);
++        return NULL;
++    }
++    b->ptr = (void *)p;
++    b->base = m;
++    b->len = len;
++    pthread_mutex_lock(&port_big_lock);
++    b->next = port_big_blocks;
++    port_big_blocks = b;
++    pthread_mutex_unlock(&port_big_lock);
++    return b->ptr;
++}
++
++void vkd3d_port_free_aligned(void *ptr)
++{
++    struct port_big_block **pp, *b;
++
++    if (!ptr)
++        return;
++    pthread_mutex_lock(&port_big_lock);
++    for (pp = &port_big_blocks; (b = *pp); pp = &b->next)
++    {
++        if (b->ptr == ptr)
++        {
++            *pp = b->next;
++            pthread_mutex_unlock(&port_big_lock);
++            munmap(b->base, b->len);
++            free(b);
++            return;
++        }
++    }
++    pthread_mutex_unlock(&port_big_lock);
++    free(ptr);
++}
++#endif
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c97af6a..0cf988c 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -1393,17 +1393,28 @@ static UINT64 STDMETHODCALLTYPE d3d12_fence_GetCompletedValue(d3d12_fence_iface
+ {
+     struct d3d12_fence *fence = impl_from_ID3D12Fence1(iface);
+     uint64_t completed_value;
+-    int rc;
+ 
+     TRACE("iface %p.\n", iface);
+ 
+-    if ((rc = pthread_mutex_lock(&fence->mutex)))
++#ifdef VKD3D_PORT
++    /* Port (0.1.136): read without the fence lock. The game polls this hundreds of times a frame from its render
++     * thread, and with the lock each call took 100-150 us on average on an Adreno 610 phone (1.5-3 s of every 20 s
++     * of the render thread, log 86a6363b): the queue and fence-worker threads hold the lock while they submit and
++     * signal. virtual_value is an aligned 64-bit value that is only written under the lock, so an atomic load
++     * returns a value the fence really had, at worst one update old. */
++    completed_value = vkd3d_atomic_uint64_load_explicit((UINT64 *)&fence->virtual_value, vkd3d_memory_order_acquire);
++#else
+     {
+-        ERR("Failed to lock mutex, error %d.\n", rc);
+-        return 0;
++        int rc;
++        if ((rc = pthread_mutex_lock(&fence->mutex)))
++        {
++            ERR("Failed to lock mutex, error %d.\n", rc);
++            return 0;
++        }
++        completed_value = fence->virtual_value;
++        pthread_mutex_unlock(&fence->mutex);
+     }
+-    completed_value = fence->virtual_value;
+-    pthread_mutex_unlock(&fence->mutex);
++#endif
+ 
+     /* A removed device reports UINT64_MAX, even for fences without a signal in flight. */
+     if (d3d12_device_removed_unblocks_fences(fence->device))
+@@ -27358,6 +27369,11 @@ static HRESULT d3d12_command_signature_init_state_template_dgc(struct d3d12_comm
+                 pc_token = &pc_tokens[pc_token_count++];
+                 token.data.pPushConstant = pc_token;
+                 pc_token->updateRange.stageFlags = bind_point_layout->vk_push_stages;
++#ifdef VKD3D_PORT
++                /* only the stages the driver can update through DGC (see device.c) */
++                if (device->device_info.device_generated_commands_properties.supportedIndirectCommandsShaderStages)
++                    pc_token->updateRange.stageFlags &= device->device_info.device_generated_commands_properties.supportedIndirectCommandsShaderStages;
++#endif
+                 pc_token->updateRange.offset = root_constant->constant_index + argument_desc->Constant.DestOffsetIn32BitValues;
+                 pc_token->updateRange.size = argument_desc->Constant.Num32BitValuesToSet;
+                 pc_token->updateRange.offset *= sizeof(uint32_t);
+@@ -27416,6 +27432,11 @@ static HRESULT d3d12_command_signature_init_state_template_dgc(struct d3d12_comm
+                 pc_token = &pc_tokens[pc_token_count++];
+                 token.data.pPushConstant = pc_token;
+                 pc_token->updateRange.stageFlags = bind_point_layout->vk_push_stages;
++#ifdef VKD3D_PORT
++                /* only the stages the driver can update through DGC (see device.c) */
++                if (device->device_info.device_generated_commands_properties.supportedIndirectCommandsShaderStages)
++                    pc_token->updateRange.stageFlags &= device->device_info.device_generated_commands_properties.supportedIndirectCommandsShaderStages;
++#endif
+                 pc_token->updateRange.offset = root_parameter->descriptor.raw_va_root_descriptor_index * sizeof(VkDeviceAddress);
+                 pc_token->updateRange.size = sizeof(VkDeviceAddress);
+                 required_alignment = sizeof(uint32_t);
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 53da50d..eef8150 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -2700,6 +2700,18 @@ static HRESULT vkd3d_init_device_caps(struct d3d12_device *device,
+         if (physical_device_info->mesh_shader_features.meshShader)
+             required_stages |= VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_TASK_BIT_EXT;
+ 
++#ifdef VKD3D_PORT
++        /* Port: Turnip lists only some stages for EXT_dgc. Without DGC, ExecuteIndirect signatures that
++         * change root constants / views per draw run as plain indirect draws with stale data. Keep DGC
++         * when vertex, fragment and compute are covered (the game uses no tessellation / geometry
++         * stages in indirect draws); RT64_DGC=0 restores the strict check. */
++        {
++            const char *env = getenv("RT64_DGC");
++            const VkShaderStageFlags min_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
++            if (!(env && env[0] == '0') && (supported_stages & min_stages) == min_stages)
++                required_stages = supported_stages & required_stages;
++        }
++#endif
+         if ((supported_stages & required_stages) != required_stages)
+         {
+             /* Can be relaxed if needed in the wild, but in principle, everything needs to be supported
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index 4184f92..78eccea 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1996,6 +1996,29 @@ static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocato
+         alloc_info.memory_requirements.size = VKD3D_MEMORY_CHUNK_SIZE;
+     else
+         alloc_info.memory_requirements.size = VKD3D_MEMORY_LARGE_CHUNK_SIZE;
++#ifdef VKD3D_PORT
++    {
++        /* Port (0.1.101): smaller blocks for the small allocations the game makes by the
++         * thousand. With 16 / 32 MB blocks the phone held ~300 MB more GPU memory than the game's
++         * resources added up to (half-empty blocks; 0.1.100 log: Vulkan 1462 MB, game 1151 MB).
++         * RT64_VK_CHUNK_MB (2..16, default 2, the smallest the VA map allows) sets the block for
++         * allocations under 2 MB; the block for 2-8 MB images is twice that, at least 8 MB. */
++        static int chunk_mb = -1;
++        if (chunk_mb < 0)
++        {
++            const char *e = getenv("RT64_VK_CHUNK_MB");
++            int v = e ? atoi(e) : 2;
++            if (v < 2 || v > 16) v = 2;
++            chunk_mb = v & ~1;
++        }
++        if (minimum_size < VKD3D_VA_BLOCK_SIZE)
++            alloc_info.memory_requirements.size = (VkDeviceSize)chunk_mb << 20;
++        else
++            alloc_info.memory_requirements.size = (VkDeviceSize)(chunk_mb * 2 < 8 ? 8 : chunk_mb * 2) << 20;
++        if (alloc_info.memory_requirements.size < minimum_size)
++            alloc_info.memory_requirements.size = VKD3D_MEMORY_LARGE_CHUNK_SIZE;
++    }
++#endif
+ 
+     if (!(heap_flags & D3D12_HEAP_FLAG_DENY_BUFFERS) ||
+             device->d3d12_caps.options.ResourceHeapTier >= D3D12_RESOURCE_HEAP_TIER_2)
+diff --git a/libs/vkd3d/queue_timeline.c b/libs/vkd3d/queue_timeline.c
+index 90aebf3..968c209 100644
+--- a/libs/vkd3d/queue_timeline.c
++++ b/libs/vkd3d/queue_timeline.c
+@@ -150,7 +150,7 @@ vkd3d_queue_timeline_trace_register_event_signal(struct vkd3d_queue_timeline_tra
+     state->type = VKD3D_QUEUE_TIMELINE_TRACE_STATE_TYPE_EVENT;
+     state->start_ts = vkd3d_get_current_time_ns();
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(VKD3D_PORT)
+     snprintf(state->desc, sizeof(state->desc), "event: %p, fence: %p, value %"PRIu64,
+             handle.handle, (void*)fence, value);
+ #else
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index b95ca81..9150828 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -2998,7 +2998,12 @@ static bool d3d12_resource_supports_small_resource_alignment(const D3D12_RESOURC
+     estimated_size = desc->Width * desc->Height * format->byte_count * format->block_byte_count
+             / (format->block_width * format->block_height);
+ 
+-    return estimated_size <= D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
++    /* Spider-Man port (Turnip): images need at most 4 KiB base alignment there (fd6 layout: 64..256 bytes,
++     * 4096 with UBWC), so every plain texture may be placed at 4 KiB. Small textures no longer cost a whole
++     * 64 KiB block each, and the game's own 4 KiB-aligned placements stop being refused. If the driver ever
++     * reports more, vkd3d_get_image_allocation_info() pads as before. */
++    (void)estimated_size;
++    return true;
+ }
+ 
+ static bool d3d12_resource_validate_buffer_alignment(const D3D12_RESOURCE_DESC1 *desc)
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index 8a552e2..9f1dbf3 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -7770,6 +7770,14 @@ static uint32_t vkd3d_bindless_state_get_bindless_flags(struct d3d12_device *dev
+     /* 16 is the cutoff due to requirements on ByteAddressBuffer.
+      * We need tight 16 byte robustness on those and trying to emulate that with offset buffers
+      * is too much of an ordeal. */
++#ifdef VKD3D_PORT
++    /* Spider-Man Recompiled: raw SSBOs get their own bindless set next to the mutable one, which
++     * with static samplers and root descriptors makes 5 sets. Adreno 6xx (Turnip) offers 4: there,
++     * raw buffers go through typed views like on devices with coarse SSBO alignment. */
++    if (device_info->properties2.properties.limits.maxBoundDescriptorSets < 5)
++        INFO("Only %u descriptor sets: no raw SSBO set.\n", device_info->properties2.properties.limits.maxBoundDescriptorSets);
++    else
++#endif
+     if (device_info->properties2.properties.limits.minStorageBufferOffsetAlignment <= 16)
+     {
+         flags |= VKD3D_BINDLESS_RAW_SSBO;
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index 14e8f01..4ed427c 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -723,7 +723,11 @@ static HANDLE STDMETHODCALLTYPE dxgi_vk_swap_chain_GetFrameLatencyEvent(IDXGIVkS
+     if (!vkd3d_native_sync_handle_is_valid(swapchain->frame_latency_event))
+         return NULL;
+ 
+-#ifdef _WIN32
++#if defined(VKD3D_PORT)
++    /* Spider-Man Recompiled: a second port kernel32 handle to the same semaphore */
++    duplicated_handle = vkd3d_port_sync && vkd3d_port_sync->duplicate
++            ? vkd3d_port_sync->duplicate(swapchain->frame_latency_event.handle) : NULL;
++#elif defined(_WIN32)
+     /* Based on observation, this handle can be waited on, but ReleaseSemaphore() is not allowed.
+      * Verified that NtQueryObject returns 0x100000 access mask (SYNCHRONIZE only). */
+     if (!DuplicateHandle(GetCurrentProcess(), swapchain->frame_latency_event.handle,
+@@ -2371,6 +2375,24 @@ static void dxgi_vk_swap_chain_record_render_pass(struct dxgi_vk_swap_chain *cha
+     if (blank_present)
+         WARN("Application is presenting user index %u, but it has never been rendered to.\n", chain->request.user_index);
+ 
++#if defined(VKD3D_PORT) && defined(__ANDROID__)
++    {
++        /* Port diagnostic: the first 60 presents (2 s at 30 fps) are solid magenta instead of
++         * the game's image, so a black screen can be told apart: magenta then black means the
++         * game draws black; no magenta means nothing reaches the display. Off unless VKD3D_PORT_TEST=1 (answered in 0.1.18:
++         * presentation works). */
++        static uint32_t port_test_frames;
++        static int port_test_off = -1;
++        if (port_test_off < 0) port_test_off = getenv("VKD3D_PORT_TEST") == NULL;
++        if (!port_test_off && port_test_frames < 60)
++        {
++            if (port_test_frames++ == 0)
++                INFO("Port test: the first 60 presents are magenta.\n");
++            blank_present = true;
++        }
++    }
++#endif
++
+     memset(&attachment_info, 0, sizeof(attachment_info));
+     attachment_info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO_KHR;
+     attachment_info.imageView = chain->present.vk_backbuffer_image_views[swapchain_index];
+@@ -2380,6 +2402,15 @@ static void dxgi_vk_swap_chain_record_render_pass(struct dxgi_vk_swap_chain *cha
+ 
+     if (chain->desc.Scaling == DXGI_SCALING_NONE || blank_present)
+         attachment_info.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++#if defined(VKD3D_PORT) && defined(__ANDROID__)
++    if (blank_present)
++    {
++        attachment_info.clearValue.color.float32[0] = 1.0f;   /* magenta: see the port diagnostic above */
++        attachment_info.clearValue.color.float32[1] = 0.0f;
++        attachment_info.clearValue.color.float32[2] = 1.0f;
++        attachment_info.clearValue.color.float32[3] = 1.0f;
++    }
++#endif
+ 
+     memset(&rendering_info, 0, sizeof(rendering_info));
+     rendering_info.sType = VK_STRUCTURE_TYPE_RENDERING_INFO_KHR;
+@@ -2406,10 +2437,43 @@ static void dxgi_vk_swap_chain_record_render_pass(struct dxgi_vk_swap_chain *cha
+         viewport.height = chain->present.backbuffer_height;
+     }
+ 
++#if defined(VKD3D_PORT) && defined(__ANDROID__)
++    /* Port: a render size of another shape than the screen (the standard sizes, e.g.
++     * 640x480 on a wider panel) keeps its shape: centred, black bars, instead of stretched. */
++    if (chain->desc.Scaling != DXGI_SCALING_NONE && !blank_present && chain->desc.Width && chain->desc.Height)
++    {
++        float sw = (float)chain->present.backbuffer_width, sh = (float)chain->present.backbuffer_height;
++        float src = (float)chain->desc.Width / (float)chain->desc.Height, dst = sw / sh;
++        if (src > dst * 1.02f)
++        {
++            viewport.height = (float)(int)(sw / src);
++            viewport.y = (float)(int)((sh - viewport.height) * 0.5f);
++        }
++        else if (src * 1.02f < dst)
++        {
++            viewport.width = (float)(int)(sh * src);
++            viewport.x = (float)(int)((sw - viewport.width) * 0.5f);
++        }
++        if (viewport.x != 0.0f || viewport.y != 0.0f)
++        {
++            attachment_info.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;   /* black bars */
++            memset(&attachment_info.clearValue, 0, sizeof(attachment_info.clearValue));
++            attachment_info.clearValue.color.float32[3] = 1.0f;
++        }
++    }
++#endif
++
+     /* Avoids having to go back to legacy heap. */
+     blit_command = !blank_present &&
+             viewport.width == (float)chain->present.backbuffer_width &&
+             viewport.height == (float)chain->present.backbuffer_height;
++#if defined(VKD3D_PORT) && defined(__ANDROID__)
++    /* Port: always present with the draw (sampled full-screen triangle). The port forces
++     * DXGI_SCALING_STRETCH, which would otherwise take the vkCmdBlitImage path into the
++     * Android swapchain image: 0.1.27 showed only black that way, while the draw path is the
++     * one that showed the game's picture before (0.1.23-0.1.25). */
++    blit_command = false;
++#endif
+ 
+     memset(&dep_info, 0, sizeof(dep_info));
+     dep_info.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+@@ -2941,6 +3005,13 @@ static void dxgi_vk_swap_chain_present_iteration(struct dxgi_vk_swap_chain *chai
+     vr = dxgi_vk_swap_chain_try_acquire_next_image(chain);
+     VKD3D_DEVICE_REPORT_FAULT_AND_BREADCRUMB_IF(chain->queue->device, vr == VK_ERROR_DEVICE_LOST, vr);
+ 
++#if defined(VKD3D_PORT) && defined(__ANDROID__)
++    /* Android: a swapchain made with an IDENTITY transform on a rotated display (a portrait
++     * panel shown in landscape) is SUBOPTIMAL on every acquire and present; the compositor
++     * rotates it and it displays fine. Recreating it each frame only costs time and memory. */
++    if (vr == VK_SUBOPTIMAL_KHR)
++        vr = VK_SUCCESS;
++#endif
+     /* Handle any errors and retry as needed. If we cannot make meaningful forward progress, just give up and retry later. */
+     if (vr == VK_SUBOPTIMAL_KHR || vr < 0)
+         chain->present.force_swapchain_recreation = true;
+@@ -3085,6 +3156,13 @@ static void dxgi_vk_swap_chain_present_iteration(struct dxgi_vk_swap_chain *chai
+             VKD3D_QUEUE_TIMELINE_TRACE_STATE_TYPE_QUEUE_PRESENT,
+             chain->present.present_id_valid ? chain->present.present_id : 0);
+ 
++#if defined(VKD3D_PORT) && defined(__ANDROID__)
++    /* Android: a swapchain made with an IDENTITY transform on a rotated display (a portrait
++     * panel shown in landscape) is SUBOPTIMAL on every acquire and present; the compositor
++     * rotates it and it displays fine. Recreating it each frame only costs time and memory. */
++    if (vr == VK_SUBOPTIMAL_KHR)
++        vr = VK_SUCCESS;
++#endif
+     /* Handle any errors and retry as needed. If we cannot make meaningful forward progress, just give up and retry later. */
+     if (vr == VK_SUBOPTIMAL_KHR || vr < 0)
+         chain->present.force_swapchain_recreation = true;
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 058cad1..2bf9e14 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -802,7 +802,26 @@ enum vkd3d_allocation_flag
+ };
+ 
+ #define VKD3D_MEMORY_CHUNK_SIZE (VKD3D_VA_BLOCK_SIZE * 8)
++#ifdef VKD3D_PORT
++/* Port (0.1.101): images of 2 MB or more get memory of their own (exact size) instead of sharing
++ * 32 MB blocks; everything smaller shares the small blocks (memory.c, RT64_VK_CHUNK_MB). */
++/* 0.1.105: RT64_VK_IMG_MB (own memory for images from): 2 (default) or 8 (vkd3d's own value). */
++static inline VkDeviceSize vkd3d_port_img_threshold(void)
++{
++    static VkDeviceSize v;
++    if (!v)
++    {
++        const char *e = getenv("RT64_VK_IMG_MB");
++        int mb = e ? atoi(e) : 2;
++        if (mb < 1 || mb > 64) mb = 2;
++        v = (VkDeviceSize)mb << 20;
++    }
++    return v;
++}
++#define VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD (vkd3d_port_img_threshold())
++#else
+ #define VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD (8 * 1024 * 1024)
++#endif
+ #define VKD3D_MEMORY_LARGE_CHUNK_SIZE (VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD * 4)
+ 
+ struct vkd3d_memory_chunk;

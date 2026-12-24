@@ -118,7 +118,7 @@ first build takes a while. With 16 GB of RAM, `-PgenJobs=4` compiles four at onc
 Built with [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton),
 [DXVK](https://github.com/doitsujin/dxvk), [SDL2](https://github.com/libsdl-org/SDL),
 [FAudio](https://github.com/FNA-XNA/FAudio) and
-[libadrenotools](https://github.com/bylaws/libadrenotools). Each keeps its own licence.
+[libadrenotools](https://github.com/bylaws/libadrenotools). Each keeps its own licence. Forks are welcome but must contain credit as per the conditions of the [License](https://github.com/ttom795/Spiderman_Android/blob/main/LICENSE.md).
 
 ## Legal
 

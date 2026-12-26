@@ -7,8 +7,8 @@ An unofficial "native" Android port of the PC versions of *Spider-Man* (2018). I
 
 Youtube link below:
 <div align="center">
-  <a href="https://www.youtube.com/watch?v=qaH4FENzhzA">
-    <img src="https://img.youtube.com/vi/qaH4FENzhzA/maxresdefault.jpg"  width="75%">
+  <a href="https://www.youtube.com/watch?v=Mskgt_UaT-E">
+    <img src="https://img.youtube.com/vi/Mskgt_UaT-E/maxresdefault.jpg"  width="75%">
   </a>
 </div>
 
